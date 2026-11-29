@@ -118,7 +118,7 @@ Comprova la connexió amb Radarr o Sonarr (`/api/v3/system/status`) i retorna ve
 
 ### POST /api/plan
 
-Construeix el resum pre-execució per a les fases seleccionades: inspecciona contenidors amb `ffprobe`, resol l'idioma original (`VO`) via Radarr/Sonarr (amb fallback per etiquetes/heurística del contenidor) i proposa les pistes d'àudio ordenades segons `audio_priority` (`cat → spa → vo`).
+Construeix el resum pre-execució per a les fases seleccionades: inspecciona contenidors amb `ffprobe`, resol l'idioma original (`VO`) via Radarr/Sonarr (`/api/v3/queue` + `/api/v3/parse`) o marca explícita `original`/`VO` al contenidor (sense endevinar per descarte) i proposa les pistes d'àudio ordenades segons `audio_priority` (`cat → spa → vo`).
 
 ### POST /api/pipeline/start
 

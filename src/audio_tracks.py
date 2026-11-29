@@ -492,13 +492,11 @@ def resolve_vo_language(
     arr_source: Optional[str] = None,
 ) -> Tuple[Optional[str], Optional[str]]:
     """
-    Determine Original Version (VO) language code and source.
+    Determine Original Version (VO) language code and source without guessing.
 
-    Cascade:
+    Only authoritative sources are accepted:
       1. Radarr / Sonarr originalLanguage
-      2. Container 'original' disposition or 'VO' title tag
-      3. Heuristic: single non-commentary foreign language outside {cat, spa, eng, und}
-      4. Fallback: 'eng' if present and not marked as dub
+      2. Explicit container 'original' disposition or 'VO' title tag
     """
     if arr_vo_lang and arr_vo_lang != "und":
         return normalize_language_code(arr_vo_lang), (arr_source or "arr")
@@ -506,19 +504,6 @@ def resolve_vo_language(
     for track in tracks:
         if track.is_original_flag and not track.is_commentary and track.lang_code != "und":
             return track.lang_code, "container"
-
-    non_comm = [t for t in tracks if not t.is_commentary and t.lang_code != "und"]
-    foreign_codes = []
-    for t in non_comm:
-        if t.lang_code not in {"cat", "spa", "eng", "und"} and not t.is_dub:
-            if t.lang_code not in foreign_codes:
-                foreign_codes.append(t.lang_code)
-    if len(foreign_codes) == 1:
-        return foreign_codes[0], "heuristic"
-
-    for t in non_comm:
-        if t.lang_code == "eng" and not t.is_dub:
-            return "eng", "default"
 
     return None, None
 
@@ -583,8 +568,11 @@ def select_audio_tracks(
         candidates.sort(key=lambda t: _rank_candidate_track(t, lang, vo_lang), reverse=True)
         selected_indices.append(candidates[0].hb_index)
 
-    # Check if known VO was missing in container
-    if vo_lang and vo_lang not in {"und"}:
+    # Check if VO was unknown or missing in container
+    wants_vo = any(slot.strip().lower() == "vo" for slot in prio)
+    if wants_vo and not vo_lang:
+        warnings.append("VO no identificada (no trobada a Radarr/Sonarr ni marcada a l'arxiu) — revisa pistes amb [+]")
+    elif vo_lang and vo_lang not in {"und"}:
         has_vo_in_file = any(t.lang_code == vo_lang and not t.is_commentary for t in tracks)
         if not has_vo_in_file:
             vo_label = language_display_name(vo_lang)

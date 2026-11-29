@@ -15,6 +15,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 from .config import Config
@@ -461,6 +462,8 @@ class ArrServiceClient:
         self.timeout = timeout
         self._catalog_cache: Optional[List[Dict[str, Any]]] = None
         self._cache_ts: float = 0.0
+        self._queue_cache: Optional[List[Dict[str, Any]]] = None
+        self._queue_ts: float = 0.0
 
     def _endpoint_items(self) -> str:
         return "/api/v3/movie" if self.service == "radarr" else "/api/v3/series"
@@ -514,6 +517,44 @@ class ArrServiceClient:
                 "error": str(exc),
             }
 
+    def ping(self) -> Dict[str, Any]:
+        """Fast health check against /api/v3/system/status."""
+        return self._get_json("/api/v3/system/status")
+
+    def fetch_queue(self, force_refresh: bool = False) -> List[Dict[str, Any]]:
+        """Fetch active download queue records with embedded movie/series metadata."""
+        now = time.monotonic()
+        if not force_refresh and self._queue_cache is not None and (now - self._queue_ts) < 30.0:
+            return self._queue_cache
+        inc = "includeMovie=true" if self.service == "radarr" else "includeSeries=true"
+        data = self._get_json(f"/api/v3/queue?pageSize=250&{inc}")
+        records = data.get("records", []) if isinstance(data, dict) else []
+        self._queue_cache = records if isinstance(records, list) else []
+        self._queue_ts = now
+        return self._queue_cache
+
+    def parse_release(self, release_title: str) -> Optional[Dict[str, Any]]:
+        """Ask Radarr/Sonarr's native parser (/api/v3/parse) to resolve a release filename/folder."""
+        if not release_title.strip():
+            return None
+        data = self._get_json(f"/api/v3/parse?title={quote(release_title)}")
+        if not isinstance(data, dict):
+            return None
+        key = "movie" if self.service == "radarr" else "series"
+        entity = data.get(key)
+        return entity if isinstance(entity, dict) and entity.get("title") else None
+
+    def _format_entity_result(self, entry: Dict[str, Any], fallback_title: str, score: int = 100) -> Dict[str, Any]:
+        vo_lang = extract_arr_original_language(entry)
+        return {
+            "title": entry.get("title") or fallback_title,
+            "year": entry.get("year"),
+            "vo_lang": vo_lang,
+            "vo_name": language_display_name(vo_lang) if vo_lang else None,
+            "source": self.service,
+            "score": score,
+        }
+
     def fetch_catalog(self, force_refresh: bool = False) -> List[Dict[str, Any]]:
         """Return cached list of movies/series from Radarr/Sonarr."""
         now = time.monotonic()
@@ -533,14 +574,11 @@ class ArrServiceClient:
         """
         Match a local torrent/TMP media file to a Radarr movie or Sonarr series.
 
-        Returns:
-            Dict with {'title', 'year', 'vo_lang', 'vo_name', 'source'} or None.
+        Cascade in live mode (catalog is None):
+          1. Active queue (/api/v3/queue) matching outputPath or release title
+          2. Native Arr release parser (/api/v3/parse?title=...) — handles localized/scene titles
+          3. Full catalog scan (/api/v3/movie or /api/v3/series)
         """
-        entries = catalog if catalog is not None else self.fetch_catalog()
-        if not entries:
-            return None
-
-        is_series = self.service == "sonarr"
         candidates_raw: List[str] = [media_path.name]
         if category_root is not None:
             try:
@@ -551,6 +589,46 @@ class ArrServiceClient:
                 pass
         elif media_path.parent.name:
             candidates_raw.insert(0, media_path.parent.name)
+
+        if catalog is None:
+            entity_key = "movie" if self.service == "radarr" else "series"
+            cand_low = {c.lower() for c in candidates_raw}
+            cand_stems_low = {Path(c).stem.lower() for c in candidates_raw}
+
+            # 1. Active download queue match
+            try:
+                for rec in self.fetch_queue():
+                    if not isinstance(rec, dict):
+                        continue
+                    entity = rec.get(entity_key)
+                    if not isinstance(entity, dict):
+                        continue
+                    q_title = str(rec.get("title") or "").strip()
+                    q_out = str(rec.get("outputPath") or "").strip()
+                    q_out_name = Path(q_out).name.lower() if q_out else ""
+                    if (
+                        q_title.lower() in cand_low
+                        or Path(q_title).stem.lower() in cand_stems_low
+                        or (q_out_name and (q_out_name in cand_low or Path(q_out_name).stem in cand_stems_low))
+                    ):
+                        return self._format_entity_result(entity, media_path.stem, score=100)
+            except Exception:
+                pass
+
+            # 2. Native Radarr/Sonarr release parser (/api/v3/parse)
+            for raw in candidates_raw:
+                try:
+                    parsed_entity = self.parse_release(raw)
+                    if parsed_entity is not None:
+                        return self._format_entity_result(parsed_entity, media_path.stem, score=98)
+                except Exception:
+                    continue
+
+        entries = catalog if catalog is not None else self.fetch_catalog()
+        if not entries:
+            return None
+
+        is_series = self.service == "sonarr"
 
         queries = [parse_media_query(raw, is_series=is_series) for raw in candidates_raw]
         file_basename_low = media_path.name.lower()

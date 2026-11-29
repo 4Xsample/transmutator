@@ -201,7 +201,7 @@ export default function PlanPage() {
       parts.push(plan.services.sonarr.online ? "SONARR: ONLINE" : "SONARR: OFFLINE");
     }
     if (parts.length === 0) {
-      return "VO LOOKUP: HEURÍSTICA CONTENIDOR (CONFIGURA RADARR/SONARR A SETTINGS)";
+      return "RADARR / SONARR: DESACTIVATS (ACTIVA'LS A SETTINGS PER DETECTAR LA VO)";
     }
     return parts.join(" · ");
   }, [plan]);

@@ -31,14 +31,20 @@ class TestExecutionPlanAndRunner:
         monkeypatch.setattr(Config, "SONARR_ENABLED", False)
 
         monkeypatch.setattr(
-            "src.runtime_pipeline.ArrServiceClient.fetch_catalog",
-            lambda self, force_refresh=False: [
-                {
-                    "title": "Memories of Murder",
-                    "year": 2003,
-                    "originalLanguage": {"id": 21, "name": "Korean"},
-                }
-            ],
+            "src.runtime_pipeline.ArrServiceClient.ping",
+            lambda self: {"version": "6.0.0"},
+        )
+        monkeypatch.setattr(
+            "src.runtime_pipeline.ArrServiceClient.fetch_queue",
+            lambda self, force_refresh=False: [],
+        )
+        monkeypatch.setattr(
+            "src.runtime_pipeline.ArrServiceClient.parse_release",
+            lambda self, release_title: {
+                "title": "Memories of Murder",
+                "year": 2003,
+                "originalLanguage": {"id": 21, "name": "Korean"},
+            },
         )
         monkeypatch.setattr(
             "src.runtime_pipeline.probe_media_file",

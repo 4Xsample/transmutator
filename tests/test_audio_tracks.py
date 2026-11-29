@@ -131,6 +131,22 @@ class TestAudioTrackSelection:
         assert plan.source_resolution == "2160p"
         assert plan.target_resolution == "1080p"
 
+    def test_no_vo_guessing_when_arr_and_container_flags_absent(self):
+        """Foreign tracks must NOT be guessed as VO without Radarr/Sonarr or explicit VO flag."""
+        ffprobe_json = {
+            "streams": [
+                {"index": 0, "codec_type": "video", "codec_name": "h264", "width": 1920, "height": 1080},
+                {"index": 1, "codec_type": "audio", "codec_name": "ac3", "channels": 6, "tags": {"language": "fra", "title": "Français"}},
+                {"index": 2, "codec_type": "audio", "codec_name": "ac3", "channels": 6, "tags": {"language": "spa", "title": "Castellano"}},
+                {"index": 3, "codec_type": "audio", "codec_name": "ac3", "channels": 6, "tags": {"language": "cat", "title": "Català"}},
+            ]
+        }
+        probe = parse_ffprobe_payload(ffprobe_json)
+        plan = select_audio_tracks(probe, category="radarr", arr_vo_lang=None, priority=["cat", "spa", "vo"])
+        assert plan.vo_lang is None
+        assert plan.selected_indices == [3, 2]
+        assert any("VO no identificada" in w for w in plan.warnings)
+
     def test_safety_fallback_never_leaves_zero_audio_tracks(self):
         ffprobe_json = {
             "streams": [
@@ -141,7 +157,7 @@ class TestAudioTrackSelection:
         probe = parse_ffprobe_payload(ffprobe_json)
         plan = select_audio_tracks(probe, category="radarr", priority=["cat", "spa", "vo"])
         assert plan.selected_indices == [1]
-        assert len(plan.warnings) == 1
+        assert len(plan.warnings) >= 1
 
     def test_build_handbrake_audio_args_repeats_preset_params(self, tmp_path):
         presets_file = tmp_path / "presets.json"

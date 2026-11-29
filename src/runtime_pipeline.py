@@ -154,26 +154,24 @@ def build_execution_plan(
     }
 
     radarr_client: Optional[ArrServiceClient] = None
-    radarr_catalog: Optional[List[Dict[str, Any]]] = None
     if "radarr" in cats_convert and Config.RADARR_ENABLED and Config.RADARR_API_KEY:
         radarr_client = ArrServiceClient("radarr")
         try:
-            radarr_catalog = radarr_client.fetch_catalog()
+            radarr_client.ping()
             services_status["radarr"]["online"] = True
-            services_status["radarr"]["count"] = len(radarr_catalog)
         except Exception as exc:
             services_status["radarr"]["error"] = str(exc)
+            radarr_client = None
 
     sonarr_client: Optional[ArrServiceClient] = None
-    sonarr_catalog: Optional[List[Dict[str, Any]]] = None
     if "tv-sonarr" in cats_convert and Config.SONARR_ENABLED and Config.SONARR_API_KEY:
         sonarr_client = ArrServiceClient("sonarr")
         try:
-            sonarr_catalog = sonarr_client.fetch_catalog()
+            sonarr_client.ping()
             services_status["sonarr"]["online"] = True
-            services_status["sonarr"]["count"] = len(sonarr_catalog)
         except Exception as exc:
             services_status["sonarr"]["error"] = str(exc)
+            sonarr_client = None
 
     # Gather conversion candidates across TMP and (if importar enabled) Torrent
     candidates: Dict[str, Tuple[MediaFile, Path, str]] = {}
@@ -208,10 +206,10 @@ def build_execution_plan(
             continue
 
         arr_match: Optional[Dict[str, Any]] = None
-        if mf.category == "radarr" and radarr_client and radarr_catalog is not None:
-            arr_match = radarr_client.match_media(mf.path, category_root=cat_root, catalog=radarr_catalog)
-        elif mf.category == "tv-sonarr" and sonarr_client and sonarr_catalog is not None:
-            arr_match = sonarr_client.match_media(mf.path, category_root=cat_root, catalog=sonarr_catalog)
+        if mf.category == "radarr" and radarr_client is not None:
+            arr_match = radarr_client.match_media(mf.path, category_root=cat_root)
+        elif mf.category == "tv-sonarr" and sonarr_client is not None:
+            arr_match = sonarr_client.match_media(mf.path, category_root=cat_root)
 
         display_title, series_group = _format_plan_title(mf, cat_root, arr_match)
         probe = probe_media_file(mf.path)

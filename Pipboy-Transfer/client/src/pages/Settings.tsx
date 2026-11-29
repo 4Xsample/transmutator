@@ -98,7 +98,16 @@ export default function SettingsPage() {
 
   const updateField = (key: keyof typeof form, value: string | boolean) => {
     setSaveSuccess(false);
-    setForm((prev) => ({ ...prev, [key]: value }));
+    setForm((prev) => {
+      const next = { ...prev, [key]: value };
+      if (key === "radarr_api_key" && typeof value === "string" && value.trim() && !prev.radarr_api_key.trim()) {
+        next.radarr_enabled = true;
+      }
+      if (key === "sonarr_api_key" && typeof value === "string" && value.trim() && !prev.sonarr_api_key.trim()) {
+        next.sonarr_enabled = true;
+      }
+      return next;
+    });
   };
 
   const movePriority = (index: number, delta: number) => {
