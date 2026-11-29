@@ -14,6 +14,7 @@ try:
     import yaml
     YAML_AVAILABLE = True
 except ImportError:
+    yaml = None  # type: ignore[assignment]
     YAML_AVAILABLE = False
 
 CONFIG_FILENAME = "config.yaml"
@@ -22,6 +23,51 @@ _CATEGORIES_ORDER = ("lidarr", "tv-sonarr", "radarr")  # Música, Sèries, Pel·
 _DEFAULT_QBT_HOST = "http://localhost"
 _DEFAULT_QBT_PORT = 8080
 _DEFAULT_QBT_API_KEY_HEADER = "X-API-Key"
+_DEFAULT_RADARR_URL = "http://localhost:7878"
+_DEFAULT_SONARR_URL = "http://localhost:8989"
+DEFAULT_AUDIO_PRIORITY = ["cat", "spa", "vo"]
+
+
+def _parse_arr_connection(raw: Dict[str, Any], default_url: str, env_prefix: str) -> Dict[str, Any]:
+    """Normalize Radarr / Sonarr connection settings with env fallback."""
+    env_url = os.environ.get(f"{env_prefix}_URL", "").strip()
+    env_key = os.environ.get(f"{env_prefix}_API_KEY", "").strip()
+
+    raw_url = str(raw.get("url", "") or env_url).strip()
+    raw_host = str(raw.get("host", "") or "").strip()
+    raw_port = raw.get("port", None)
+
+    if not raw_url and raw_host:
+        if "://" not in raw_host:
+            raw_host = f"http://{raw_host}"
+        if raw_port not in (None, "", 0):
+            raw_url = f"{raw_host.rstrip('/')}:{raw_port}"
+        else:
+            raw_url = raw_host
+
+    if raw_url and "://" not in raw_url:
+        raw_url = f"http://{raw_url}"
+
+    url = (raw_url or default_url).rstrip("/")
+    api_key = str(raw.get("api_key", "") or env_key).strip()
+    enabled = bool(raw.get("enabled", bool(api_key and raw_url)))
+    return {
+        "enabled": enabled,
+        "url": url,
+        "api_key": api_key,
+    }
+
+
+def _parse_audio_priority(raw: Any) -> list[str]:
+    """Normalize audio priority list (e.g. ['cat', 'spa', 'vo'])."""
+    if not isinstance(raw, list) or not raw:
+        return list(DEFAULT_AUDIO_PRIORITY)
+    cleaned: list[str] = []
+    for item in raw:
+        code = str(item or "").strip().lower()
+        if code and code not in cleaned:
+            cleaned.append(code)
+    return cleaned or list(DEFAULT_AUDIO_PRIORITY)
 
 
 def _expand_path(path_str: str) -> Path:
@@ -69,7 +115,7 @@ def _parse_qbt_connection(raw: Dict[str, Any]) -> Dict[str, Any]:
 
 def _load_config() -> Dict[str, Any]:
     """Load configuration from YAML file or return empty dict."""
-    if not YAML_AVAILABLE:
+    if not YAML_AVAILABLE or yaml is None:
         return {}
     p = _config_path()
     if not p.exists():
@@ -122,6 +168,17 @@ class Config:
     QBITTORRENT_API_KEY_HEADER = _qbt["api_key_header"]
     PROCESSED_CATEGORY = _qbt["processed_category"]
     MODIFY_TORRENT_CATEGORY = _qbt["modify_torrent_category"]
+
+    # Radarr & Sonarr API settings (VO lookup)
+    _radarr = _parse_arr_connection(_CONFIG.get("radarr", {}), _DEFAULT_RADARR_URL, "RADARR")
+    RADARR_ENABLED = _radarr["enabled"]
+    RADARR_URL = _radarr["url"]
+    RADARR_API_KEY = _radarr["api_key"]
+
+    _sonarr = _parse_arr_connection(_CONFIG.get("sonarr", {}), _DEFAULT_SONARR_URL, "SONARR")
+    SONARR_ENABLED = _sonarr["enabled"]
+    SONARR_URL = _sonarr["url"]
+    SONARR_API_KEY = _sonarr["api_key"]
     
     # Video settings
     VIDEO_EXTENSIONS = {".mkv", ".mp4", ".avi", ".mov", ".m4v", ".webm"}
@@ -137,6 +194,7 @@ class Config:
     _audio = _CONFIG.get("audio", {})
     AUDIO_TARGET_BITRATE = _audio.get("target_bitrate", "320k")
     AUDIO_TARGET_FORMAT = _audio.get("target_format", "mp3")
+    AUDIO_PRIORITY = _parse_audio_priority(_audio.get("priority", DEFAULT_AUDIO_PRIORITY))
     
     # HandBrake settings
     _tools = _CONFIG.get("tools", {})
@@ -144,8 +202,9 @@ class Config:
     _presets_path = _tools.get("handbrake_presets_path", "~/.config/ghb/presets.json")
     HANDBRAKE_PRESETS_PATH = _expand_path(_presets_path)
     
-    # FFmpeg settings
+    # FFmpeg / FFprobe settings
     FFMPEG_BIN = _tools.get("ffmpeg", "ffmpeg")
+    FFPROBE_BIN = _tools.get("ffprobe", "ffprobe")
     
     @classmethod
     def get_torrent_path(cls, category: str) -> Path:
@@ -212,7 +271,7 @@ def get_paths_config() -> Dict[str, str]:
 def save_paths_config(values: Dict[str, Any]) -> None:
     """Write paths to config.yaml (merge). Update Config in memory."""
     global _CONFIG
-    if not YAML_AVAILABLE:
+    if not YAML_AVAILABLE or yaml is None:
         return
     path = _config_path()
     config = _load_config() if path.exists() else {}
@@ -252,7 +311,7 @@ def get_pipeline_selection() -> Dict[str, Dict[str, bool]]:
 def save_pipeline_selection(selection: Dict[str, Dict[str, bool]]) -> None:
     """Write pipeline_selection to config.yaml (merge with existing). Persist on every change."""
     global _CONFIG
-    if not YAML_AVAILABLE:
+    if not YAML_AVAILABLE or yaml is None:
         return
     path = _config_path()
     config = _load_config() if path.exists() else {}
@@ -300,7 +359,7 @@ def get_qbittorrent_config() -> Dict[str, Any]:
 def save_qbittorrent_config(values: Dict[str, Any]) -> None:
     """Write qbittorrent and categories to config.yaml (merge). Update Config in memory."""
     global _CONFIG
-    if not YAML_AVAILABLE:
+    if not YAML_AVAILABLE or yaml is None:
         return
     path = _config_path()
     config = _load_config() if path.exists() else {}
@@ -350,3 +409,70 @@ def save_qbittorrent_config(values: Dict[str, Any]) -> None:
     Config.TORRENT_CATEGORIES = {
         k: config.get("categories", {}).get(k, k) for k in _CATEGORIES_ORDER
     }
+
+
+# ── Radarr, Sonarr & Audio Priority (VO lookup) ──────────────────────────
+
+
+def get_arr_config() -> Dict[str, Any]:
+    """Return Radarr, Sonarr, and audio priority settings for the Web UI."""
+    radarr = _parse_arr_connection(_CONFIG.get("radarr") or {}, _DEFAULT_RADARR_URL, "RADARR")
+    sonarr = _parse_arr_connection(_CONFIG.get("sonarr") or {}, _DEFAULT_SONARR_URL, "SONARR")
+    audio_raw = (_CONFIG.get("audio") or {}).get("priority", Config.AUDIO_PRIORITY)
+    return {
+        "radarr": radarr,
+        "sonarr": sonarr,
+        "audio_priority": _parse_audio_priority(audio_raw),
+    }
+
+
+def save_arr_config(values: Dict[str, Any]) -> None:
+    """Write radarr, sonarr, and audio.priority to config.yaml (merge) and update Config."""
+    global _CONFIG
+    if not YAML_AVAILABLE or yaml is None:
+        return
+    path = _config_path()
+    config = _load_config() if path.exists() else {}
+
+    if "radarr" in values and isinstance(values["radarr"], dict):
+        parsed_r = _parse_arr_connection(values["radarr"], _DEFAULT_RADARR_URL, "RADARR")
+        config["radarr"] = {
+            "enabled": parsed_r["enabled"],
+            "url": parsed_r["url"],
+            "api_key": str(values["radarr"].get("api_key", "") or "").strip(),
+        }
+
+    if "sonarr" in values and isinstance(values["sonarr"], dict):
+        parsed_s = _parse_arr_connection(values["sonarr"], _DEFAULT_SONARR_URL, "SONARR")
+        config["sonarr"] = {
+            "enabled": parsed_s["enabled"],
+            "url": parsed_s["url"],
+            "api_key": str(values["sonarr"].get("api_key", "") or "").strip(),
+        }
+
+    if "audio_priority" in values and values["audio_priority"] is not None:
+        config.setdefault("audio", {})
+        config["audio"]["priority"] = _parse_audio_priority(values["audio_priority"])
+
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            yaml.safe_dump(config, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
+    except Exception:
+        return
+
+    _CONFIG = config
+    radarr_rt = _parse_arr_connection(config.get("radarr", {}), _DEFAULT_RADARR_URL, "RADARR")
+    Config.RADARR_ENABLED = radarr_rt["enabled"]
+    Config.RADARR_URL = radarr_rt["url"]
+    Config.RADARR_API_KEY = radarr_rt["api_key"]
+
+    sonarr_rt = _parse_arr_connection(config.get("sonarr", {}), _DEFAULT_SONARR_URL, "SONARR")
+    Config.SONARR_ENABLED = sonarr_rt["enabled"]
+    Config.SONARR_URL = sonarr_rt["url"]
+    Config.SONARR_API_KEY = sonarr_rt["api_key"]
+
+    Config.AUDIO_PRIORITY = _parse_audio_priority(
+        (config.get("audio") or {}).get("priority", DEFAULT_AUDIO_PRIORITY)
+    )
+

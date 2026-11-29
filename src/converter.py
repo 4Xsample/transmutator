@@ -297,6 +297,7 @@ class VideoConverter:
         category: str,
         progress_callback: Optional[Callable[[float, str], None]] = None,
         process_handle: Optional[ProcessHandle] = None,
+        audio_tracks: Optional[List[int]] = None,
     ) -> ConversionResult:
         """
         Convert a video file using HandBrakeCLI.
@@ -312,6 +313,7 @@ class VideoConverter:
             category: Category (radarr/tv-sonarr) to determine preset
             progress_callback: Optional callback for progress updates (percent, eta)
             process_handle: Optional ProcessHandle for pause/stop control
+            audio_tracks: Optional explicit 1-based HandBrake audio track indices in output order
 
         Returns:
             ConversionResult object
@@ -341,8 +343,17 @@ class VideoConverter:
             "--input", str(input_file),
             "--output", str(output_file),
             "--preset", preset,
-            "--json",
         ]
+        if audio_tracks:
+            from .audio_tracks import build_handbrake_audio_args
+            cmd.extend(
+                build_handbrake_audio_args(
+                    audio_tracks,
+                    preset_name=preset,
+                    presets_path=Config.HANDBRAKE_PRESETS_PATH,
+                )
+            )
+        cmd.append("--json")
         if not _PTY_AVAILABLE:
             stdbuf = shutil.which("stdbuf")
             if stdbuf:
@@ -809,6 +820,7 @@ class MediaConverter:
         output_path: Optional[Path] = None,
         progress_callback: Optional[Callable[[float, str], None]] = None,
         process_handle: Optional[ProcessHandle] = None,
+        audio_tracks: Optional[List[int]] = None,
     ) -> ConversionResult:
         """
         Convert a media file based on its type.
@@ -818,6 +830,7 @@ class MediaConverter:
             output_path: Optional output path override
             progress_callback: Optional progress callback
             process_handle: Optional ProcessHandle for pause/stop control
+            audio_tracks: Optional 1-based HandBrake audio track indices in output order
 
         Returns:
             ConversionResult object
@@ -826,12 +839,14 @@ class MediaConverter:
             output_path = cls._default_output_path(media_file)
 
         if media_file.media_type == MediaType.VIDEO:
+            resolved_tracks = list(audio_tracks) if audio_tracks is not None else cls._auto_resolve_video_audio(media_file)
             return VideoConverter.convert(
                 media_file.path,
                 output_path,
                 media_file.category,
                 progress_callback,
                 process_handle,
+                audio_tracks=resolved_tracks,
             )
         elif media_file.media_type == MediaType.AUDIO:
             return AudioConverter.convert(
@@ -845,3 +860,39 @@ class MediaConverter:
                 success=False,
                 error=f"Unknown media type: {media_file.media_type}"
             )
+
+    @staticmethod
+    def _auto_resolve_video_audio(media_file: MediaFile) -> Optional[List[int]]:
+        """Resolve smart audio tracks (cat -> spa -> vo) when no manual plan override was given."""
+        try:
+            from .arr_client import ArrServiceClient
+            from .audio_tracks import probe_media_file, select_audio_tracks
+
+            probe = probe_media_file(media_file.path)
+            if probe.probe_error or not probe.audio_tracks:
+                return None
+
+            arr_vo: Optional[str] = None
+            arr_source: Optional[str] = None
+            if media_file.category == "radarr" and Config.RADARR_ENABLED and Config.RADARR_API_KEY:
+                client = ArrServiceClient("radarr")
+                match = client.match_media(media_file.path, category_root=Config.get_tmp_path("radarr"))
+                if match and match.get("vo_lang"):
+                    arr_vo = match["vo_lang"]
+                    arr_source = "radarr"
+            elif media_file.category == "tv-sonarr" and Config.SONARR_ENABLED and Config.SONARR_API_KEY:
+                client = ArrServiceClient("sonarr")
+                match = client.match_media(media_file.path, category_root=Config.get_tmp_path("tv-sonarr"))
+                if match and match.get("vo_lang"):
+                    arr_vo = match["vo_lang"]
+                    arr_source = "sonarr"
+
+            plan = select_audio_tracks(
+                probe,
+                category=media_file.category,
+                arr_vo_lang=arr_vo,
+                arr_source=arr_source,
+            )
+            return plan.selected_indices or None
+        except Exception:
+            return None

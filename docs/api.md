@@ -104,6 +104,26 @@ Executa l’escaneig de fitxers (TMP + fonts torrent) i retorna la llista d’ar
 
 - **status:** `"pending"` = només a torrent (cal importar); `"done"` = ja a TMP.
 
+### POST /api/arr/test
+
+Comprova la connexió amb Radarr o Sonarr (`/api/v3/system/status`) i retorna versió i nombre d'elements.
+
+```json
+{
+  "service": "radarr",
+  "url": "http://localhost:7878",
+  "api_key": "..."
+}
+```
+
+### POST /api/plan
+
+Construeix el resum pre-execució per a les fases seleccionades: inspecciona contenidors amb `ffprobe`, resol l'idioma original (`VO`) via Radarr/Sonarr (amb fallback per etiquetes/heurística del contenidor) i proposa les pistes d'àudio ordenades segons `audio_priority` (`cat → spa → vo`).
+
+### POST /api/pipeline/start
+
+Inicia el pipeline en segon pla. Accepta opcionalment `pipeline_selection`, `audio_plan` (`{ "categoria:ruta_relativa": [hb_track_indices] }`) per imposar les pistes i l'ordre exactes a `HandBrakeCLI --audio`, i `excluded_ids` per ometre títols concrets.
+
 ### GET /api/status
 
 Retorna l’estat del pipeline i la darrera llista d’arxius (del darrer `POST /api/scan`).

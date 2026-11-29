@@ -70,12 +70,13 @@ class TestScanPipelineFiles:
 
 
 class TestPipelineRunner:
-    def test_start_runs_to_completed_without_work(self, monkeypatch):
+    def test_start_runs_to_completed_without_work(self, tmp_path, monkeypatch):
         monkeypatch.setattr("src.runtime_pipeline.scan_pipeline_files", lambda: [])
         monkeypatch.setattr("src.runtime_pipeline.get_pipeline_selection", lambda: {})
         monkeypatch.setattr("src.runtime_pipeline.FileDetector.scan_all_categories", lambda: {})
 
         runner = PipelineRunner()
+        monkeypatch.setattr(runner, "_reports_dir", lambda: tmp_path)
         assert runner.start()
 
         deadline = time.time() + 2.0

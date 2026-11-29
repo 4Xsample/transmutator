@@ -27,6 +27,17 @@ qbittorrent:
   processed_category: "processat"
   modify_torrent_category: false
 
+# Radarr & Sonarr API (consulta d'idioma original / VO)
+radarr:
+  enabled: false
+  url: "http://localhost:7878"
+  api_key: ""  # Opcionalment via variable d'entorn RADARR_API_KEY
+
+sonarr:
+  enabled: false
+  url: "http://localhost:8989"
+  api_key: ""  # Opcionalment via variable d'entorn SONARR_API_KEY
+
 # Configuració de vídeo
 video:
   preset_movies: "4Xmovie"
@@ -37,9 +48,14 @@ video:
 audio:
   target_bitrate: "320k"
   target_format: "mp3"
+  priority:
+    - "cat"
+    - "spa"
+    - "vo"
 
 # Eines externes
 tools:
   handbrake_cli: "HandBrakeCLI"
   ffmpeg: "ffmpeg"
+  ffprobe: "ffprobe"
   handbrake_presets_path: "~/.config/ghb/presets.json"

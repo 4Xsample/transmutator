@@ -18,14 +18,16 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from .config import (
+    get_arr_config,
     get_paths_config,
     get_pipeline_selection,
     get_qbittorrent_config,
+    save_arr_config,
     save_paths_config,
     save_pipeline_selection,
     save_qbittorrent_config,
 )
-from .runtime_pipeline import PipelineRunner
+from .runtime_pipeline import PipelineRunner, build_execution_plan
 
 # ---------------------------------------------------------------------------
 # Static files path (Pipboy-Transfer build output)
@@ -67,11 +69,26 @@ class PipelineSelectionConfig(BaseModel):
 class ConfigUpdate(BaseModel):
     paths: Optional[PathsConfig] = None
     qbittorrent: Optional[Dict[str, Any]] = None
+    radarr: Optional[Dict[str, Any]] = None
+    sonarr: Optional[Dict[str, Any]] = None
+    audio_priority: Optional[list[str]] = None
+    pipeline_selection: Optional[Dict[str, Dict[str, bool]]] = None
+
+
+class ArrTestRequest(BaseModel):
+    service: str  # 'radarr' or 'sonarr'
+    url: Optional[str] = None
+    api_key: Optional[str] = None
+
+
+class PlanRequest(BaseModel):
     pipeline_selection: Optional[Dict[str, Dict[str, bool]]] = None
 
 
 class PipelineStartRequest(BaseModel):
     pipeline_selection: Optional[Dict[str, Dict[str, bool]]] = None
+    audio_plan: Optional[Dict[str, list[int]]] = None
+    excluded_ids: Optional[list[str]] = None
 
 
 class PipelineReorderRequest(BaseModel):
@@ -104,9 +121,10 @@ app.add_middleware(
 
 @app.get("/api/config")
 def api_get_config() -> Dict[str, Any]:
-    """Return full config for the Web UI (paths, qbittorrent, pipeline_selection)."""
+    """Return full config for the Web UI (paths, qbittorrent, radarr, sonarr, audio_priority, pipeline_selection)."""
     paths = get_paths_config()
     qbt = get_qbittorrent_config()
+    arr = get_arr_config()
     pipeline_selection = get_pipeline_selection()
     return {
         "paths": paths,
@@ -123,20 +141,55 @@ def api_get_config() -> Dict[str, Any]:
             "modify_torrent_category": qbt["modify_torrent_category"],
             "categories": qbt["categories"],
         },
+        "radarr": arr["radarr"],
+        "sonarr": arr["sonarr"],
+        "audio_priority": arr["audio_priority"],
         "pipeline_selection": pipeline_selection,
     }
 
 
 @app.put("/api/config")
 def api_put_config(body: ConfigUpdate) -> Dict[str, str]:
-    """Update config (paths, qbittorrent, pipeline_selection). Partial updates supported."""
+    """Update config (paths, qbittorrent, radarr/sonarr/audio_priority, pipeline_selection). Partial updates supported."""
     if body.paths is not None:
         save_paths_config(body.paths.model_dump(exclude_none=True))
     if body.qbittorrent is not None:
         save_qbittorrent_config(body.qbittorrent)
+    arr_updates: Dict[str, Any] = {}
+    if body.radarr is not None:
+        arr_updates["radarr"] = body.radarr
+    if body.sonarr is not None:
+        arr_updates["sonarr"] = body.sonarr
+    if body.audio_priority is not None:
+        arr_updates["audio_priority"] = body.audio_priority
+    if arr_updates:
+        save_arr_config(arr_updates)
     if body.pipeline_selection is not None:
         save_pipeline_selection(body.pipeline_selection)
     return {"status": "ok"}
+
+
+@app.post("/api/arr/test")
+def api_arr_test(body: ArrTestRequest) -> Dict[str, Any]:
+    """Test Radarr or Sonarr connectivity with provided or saved settings."""
+    service = body.service.lower().strip()
+    if service not in {"radarr", "sonarr"}:
+        raise HTTPException(status_code=400, detail="Invalid service; expected 'radarr' or 'sonarr'")
+    arr_cfg = get_arr_config()[service]
+    url = body.url if body.url is not None else arr_cfg["url"]
+    api_key = body.api_key if body.api_key is not None else arr_cfg["api_key"]
+
+    from .arr_client import ArrServiceClient
+
+    client = ArrServiceClient(service=service, url=url, api_key=api_key)
+    return client.test_connection()
+
+
+@app.post("/api/plan")
+def api_plan(body: Optional[PlanRequest] = None) -> Dict[str, Any]:
+    """Build pre-flight execution plan with container audio tracks & VO resolution."""
+    selection = body.pipeline_selection if body is not None else None
+    return build_execution_plan(selection=selection)
 
 
 @app.post("/api/qbittorrent/test")
@@ -206,10 +259,10 @@ def api_report_by_id(report_id: str) -> Dict[str, Any]:
 @app.post("/api/pipeline/start")
 def api_pipeline_start(body: Optional[PipelineStartRequest] = None) -> Dict[str, Any]:
     """Start the pipeline in background."""
-    selection = None
-    if body is not None and body.pipeline_selection is not None:
-        selection = body.pipeline_selection
-    if not _RUNNER.start(selection=selection):
+    selection = body.pipeline_selection if body is not None else None
+    audio_plan = body.audio_plan if body is not None else None
+    excluded_ids = body.excluded_ids if body is not None else None
+    if not _RUNNER.start(selection=selection, audio_plan=audio_plan, excluded_ids=excluded_ids):
         raise HTTPException(status_code=409, detail="Pipeline already running")
     return _RUNNER.snapshot()
 

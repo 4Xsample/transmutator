@@ -9,14 +9,17 @@ This module centralizes:
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from .config import Config, get_pipeline_selection
+from .arr_client import ArrServiceClient, language_display_name, parse_media_query
+from .audio_tracks import probe_media_file, select_audio_tracks
+from .config import Config, get_arr_config, get_pipeline_selection
 from .converter import ConversionResult, MediaConverter, ProcessHandle
-from .file_detector import FileDetector, MediaFile
+from .file_detector import FileDetector, MediaFile, MediaType
 from .pipeline import ExtractPhase, LoadPhase
 from .qbittorrent import QBittorrentClient
 from .report import ReportData, list_reports, load_report_json, save_report, save_report_json
@@ -78,6 +81,208 @@ def scan_pipeline_files() -> List[Dict[str, Any]]:
     return rows
 
 
+def media_plan_key(category: str, file_path: Path) -> str:
+    """Stable identifier across Torrent source and TMP staging for a media file."""
+    for base in (Config.get_tmp_path(category), Config.get_torrent_path(category)):
+        try:
+            rel = file_path.relative_to(base)
+            return f"{category}:{rel.as_posix()}"
+        except ValueError:
+            continue
+    return f"{category}:{file_path.name}"
+
+
+def _format_plan_title(
+    media: MediaFile,
+    category_root: Path,
+    arr_match: Optional[Dict[str, Any]],
+) -> Tuple[str, Optional[str]]:
+    """Return (display_title, series_group) for a video item in the pre-flight plan."""
+    if media.category == "tv-sonarr":
+        ep_match = re.search(r"\b(S\d{1,2}E\d{1,3}|\d{1,2}x\d{2})\b", media.path.name, re.IGNORECASE)
+        ep_tag = ep_match.group(1).upper() if ep_match else ""
+        if arr_match and arr_match.get("title"):
+            base_title = str(arr_match["title"])
+        else:
+            q_title, _ = parse_media_query(media.path.name, is_series=True)
+            base_title = q_title.title() if q_title else media.path.stem
+        group_slug = re.sub(r"[^a-z0-9]+", "-", base_title.lower()).strip("-") or "series"
+        display = f"{base_title} — {ep_tag}" if ep_tag else f"{base_title} ({media.path.name})"
+        return display, f"tv-sonarr:{group_slug}"
+
+    if arr_match and arr_match.get("title"):
+        year = arr_match.get("year")
+        title = str(arr_match["title"])
+        return (f"{title} ({year})" if year else title), None
+
+    # Fallback to folder or filename query
+    raw_candidate = media.path.name
+    try:
+        rel = media.path.relative_to(category_root)
+        if len(rel.parts) > 1:
+            raw_candidate = rel.parts[0]
+    except ValueError:
+        pass
+    q_title, q_year = parse_media_query(raw_candidate, is_series=False)
+    if q_title:
+        pretty = q_title.title()
+        return (f"{pretty} ({q_year})" if q_year else pretty), None
+    return media.path.stem, None
+
+
+def build_execution_plan(
+    selection: Optional[Dict[str, Dict[str, bool]]] = None,
+) -> Dict[str, Any]:
+    """
+    Inspect pending/staged files and build a pre-flight execution plan:
+    - probes video containers via ffprobe
+    - resolves VO language via Radarr / Sonarr (with container/heuristic fallbacks)
+    - proposes ordered audio tracks per video item
+    - summarizes music & transfer-only tasks
+    """
+    sel = selection or get_pipeline_selection()
+    arr_cfg = get_arr_config()
+    priority = arr_cfg["audio_priority"]
+
+    cats_import = [cat for cat in sel if sel.get(cat, {}).get("importar", False)]
+    cats_convert = [cat for cat in sel if sel.get(cat, {}).get("convertir", False)]
+    cats_send = [cat for cat in sel if sel.get(cat, {}).get("enviar", False)]
+
+    services_status: Dict[str, Any] = {
+        "radarr": {"enabled": Config.RADARR_ENABLED, "online": False, "count": 0, "error": ""},
+        "sonarr": {"enabled": Config.SONARR_ENABLED, "online": False, "count": 0, "error": ""},
+    }
+
+    radarr_client: Optional[ArrServiceClient] = None
+    radarr_catalog: Optional[List[Dict[str, Any]]] = None
+    if "radarr" in cats_convert and Config.RADARR_ENABLED and Config.RADARR_API_KEY:
+        radarr_client = ArrServiceClient("radarr")
+        try:
+            radarr_catalog = radarr_client.fetch_catalog()
+            services_status["radarr"]["online"] = True
+            services_status["radarr"]["count"] = len(radarr_catalog)
+        except Exception as exc:
+            services_status["radarr"]["error"] = str(exc)
+
+    sonarr_client: Optional[ArrServiceClient] = None
+    sonarr_catalog: Optional[List[Dict[str, Any]]] = None
+    if "tv-sonarr" in cats_convert and Config.SONARR_ENABLED and Config.SONARR_API_KEY:
+        sonarr_client = ArrServiceClient("sonarr")
+        try:
+            sonarr_catalog = sonarr_client.fetch_catalog()
+            services_status["sonarr"]["online"] = True
+            services_status["sonarr"]["count"] = len(sonarr_catalog)
+        except Exception as exc:
+            services_status["sonarr"]["error"] = str(exc)
+
+    # Gather conversion candidates across TMP and (if importar enabled) Torrent
+    candidates: Dict[str, Tuple[MediaFile, Path, str]] = {}
+    for cat in cats_convert:
+        tmp_root = Config.get_tmp_path(cat)
+        if tmp_root.exists():
+            for mf in FileDetector.scan_directory(tmp_root, cat):
+                key = media_plan_key(cat, mf.path)
+                candidates[key] = (mf, tmp_root, "tmp")
+
+        if cat in cats_import and Config.TORRENT_BASE.exists():
+            tor_root = Config.get_torrent_path(cat)
+            if tor_root.exists():
+                for mf in FileDetector.scan_directory(tor_root, cat):
+                    key = media_plan_key(cat, mf.path)
+                    if key not in candidates:
+                        candidates[key] = (mf, tor_root, "torrent")
+
+    video_items: List[Dict[str, Any]] = []
+    music_total = 0
+    music_lossless = 0
+
+    for key in sorted(candidates.keys()):
+        mf, cat_root, origin = candidates[key]
+        if mf.media_type == MediaType.AUDIO:
+            music_total += 1
+            if mf.path.suffix.lower() in Config.AUDIO_LOSSLESS_EXTENSIONS:
+                music_lossless += 1
+            continue
+
+        if mf.media_type != MediaType.VIDEO:
+            continue
+
+        arr_match: Optional[Dict[str, Any]] = None
+        if mf.category == "radarr" and radarr_client and radarr_catalog is not None:
+            arr_match = radarr_client.match_media(mf.path, category_root=cat_root, catalog=radarr_catalog)
+        elif mf.category == "tv-sonarr" and sonarr_client and sonarr_catalog is not None:
+            arr_match = sonarr_client.match_media(mf.path, category_root=cat_root, catalog=sonarr_catalog)
+
+        display_title, series_group = _format_plan_title(mf, cat_root, arr_match)
+        probe = probe_media_file(mf.path)
+        plan = select_audio_tracks(
+            probe,
+            category=mf.category,
+            arr_vo_lang=arr_match.get("vo_lang") if arr_match else None,
+            arr_source=arr_match.get("source") if arr_match else None,
+            priority=priority,
+        )
+
+        video_items.append(
+            {
+                "id": key,
+                "name": mf.path.name,
+                "path": str(mf.path),
+                "display_title": display_title,
+                "category": mf.category,
+                "series_group": series_group,
+                "origin": origin,
+                "source_resolution": plan.source_resolution,
+                "target_resolution": plan.target_resolution,
+                "vo_lang": plan.vo_lang,
+                "vo_name": language_display_name(plan.vo_lang) if plan.vo_lang else None,
+                "vo_source": plan.vo_source,
+                "selected_tracks": plan.selected_indices,
+                "tracks": [t.to_dict(vo_lang=plan.vo_lang) for t in plan.all_tracks],
+                "warnings": plan.warnings,
+            }
+        )
+
+    # Count import-only or send-only work when convertir is off for a selected category
+    import_only_count = 0
+    if Config.TORRENT_BASE.exists():
+        for cat in cats_import:
+            if cat in cats_convert:
+                continue
+            tor_root = Config.get_torrent_path(cat)
+            if tor_root.exists():
+                import_only_count += len(FileDetector.scan_directory(tor_root, cat))
+
+    send_ready_count = 0
+    for cat in cats_send:
+        if cat in cats_convert:
+            continue
+        out_root = Config.get_output_path(cat)
+        if out_root.exists():
+            send_ready_count += len(FileDetector.scan_directory(out_root, cat))
+
+    return {
+        "selection": sel,
+        "audio_priority": priority,
+        "services": services_status,
+        "video_items": video_items,
+        "music_summary": {
+            "enabled": "lidarr" in cats_convert,
+            "total_tracks": music_total,
+            "lossless_to_convert": music_lossless,
+            "target_format": Config.AUDIO_TARGET_FORMAT.upper(),
+            "target_bitrate": Config.AUDIO_TARGET_BITRATE,
+        },
+        "transfer_summary": {
+            "import_categories": cats_import,
+            "convert_categories": cats_convert,
+            "send_categories": cats_send,
+            "import_only_files": import_only_count,
+            "send_ready_files": send_ready_count,
+        },
+    }
+
+
 class PipelineRunner:
     """Background runner for the pipeline, intended for the Web UI API."""
 
@@ -94,6 +299,8 @@ class PipelineRunner:
         self._results: List[Tuple[MediaFile, ConversionResult]] = []
         self._convert_queue: List[MediaFile] = []
         self._selection: Dict[str, Dict[str, bool]] = get_pipeline_selection()
+        self._audio_plan: Dict[str, List[int]] = {}
+        self._excluded_ids: set[str] = set()
         self._current_file = ""
         self._current_progress = 0.0
         self._current_eta = ""
@@ -137,12 +344,25 @@ class PipelineRunner:
                 },
             }
 
-    def start(self, selection: Optional[Dict[str, Dict[str, bool]]] = None) -> bool:
+    def start(
+        self,
+        selection: Optional[Dict[str, Dict[str, bool]]] = None,
+        audio_plan: Optional[Mapping[str, Sequence[int]]] = None,
+        excluded_ids: Optional[Sequence[str]] = None,
+    ) -> bool:
         with self._lock:
             if self._pipeline_state in {"running", "paused", "stopping"}:
                 return False
             self._reset_runtime()
             self._selection = selection or get_pipeline_selection()
+            if audio_plan:
+                self._audio_plan = {
+                    str(k): [int(idx) for idx in idxs if int(idx) >= 1]
+                    for k, idxs in audio_plan.items()
+                    if idxs
+                }
+            if excluded_ids:
+                self._excluded_ids = {str(item) for item in excluded_ids if item}
             self._files = scan_pipeline_files()
             self._pipeline_state = "running"
             self._started_at = time.time()
@@ -445,7 +665,12 @@ class PipelineRunner:
             for files in FileDetector.scan_all_categories().values():
                 media_files.extend(files)
 
-            files_to_convert = [media for media in media_files if media.category in cats_convert]
+            files_to_convert = [
+                media
+                for media in media_files
+                if media.category in cats_convert
+                and media_plan_key(media.category, media.path) not in self._excluded_ids
+            ]
             files_to_convert.sort(key=lambda media: (media.category, str(media.path)))
             with self._lock:
                 self._convert_queue = list(files_to_convert)
@@ -471,10 +696,14 @@ class PipelineRunner:
                     status = "done" if pct >= 100.0 else "active"
                     self._update_row(_category, _name, pct, status=status)
 
+                plan_key = media_plan_key(media.category, media.path)
+                override_tracks = self._audio_plan.get(plan_key)
+
                 result = MediaConverter.convert(
                     media,
                     progress_callback=pcb,
                     process_handle=self._process_handle,
+                    audio_tracks=override_tracks,
                 )
                 self._results.append((media, result))
                 if result.success:

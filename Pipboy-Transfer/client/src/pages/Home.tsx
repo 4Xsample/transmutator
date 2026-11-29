@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { Link, useLocation } from "wouter";
-import { Music, Film, Tv, Settings, Play } from "lucide-react";
+import { Music, Film, Tv, ChevronRight } from "lucide-react";
 import Layout from "@/components/Layout";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
-import { getConfig, saveConfig, selectionFromApi, selectionToApi, startPipeline, UiCategory } from "@/lib/api";
+import { getConfig, saveConfig, selectionFromApi, selectionToApi, UiCategory } from "@/lib/api";
 
 type ActionKey = 'import' | 'convert' | 'send';
 
@@ -77,8 +77,7 @@ export default function Home() {
     try {
       const pipelineSelection = selectionToApi(selections);
       await saveConfig({ pipeline_selection: pipelineSelection });
-      await startPipeline(pipelineSelection);
-      setLocation("/process/all/all");
+      setLocation("/plan");
     } finally {
       setSaving(false);
     }
@@ -144,7 +143,8 @@ export default function Home() {
               onClick={handleStart}
               className="bg-primary text-black hover:bg-primary/80 font-bold uppercase tracking-widest px-12 py-6 text-xl rounded-none disabled:opacity-30 transition-all shadow-[0_0_20px_rgba(16,255,16,0.2)]"
             >
-              <Play className="w-6 h-6 mr-2 fill-current" /> {saving ? "Saving..." : "Initialize Operation"}
+              {saving ? "Loading..." : "Next"}
+              <ChevronRight className="w-6 h-6 ml-2" />
             </Button>
           </div>
         </div>
