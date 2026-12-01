@@ -13,6 +13,7 @@ from textual.screen import Screen
 from textual.widgets import Button, Checkbox, Static
 
 from .config import (
+    ConfigPersistenceError,
     _CATEGORIES_ORDER,
     _PIPELINE_SELECTION_KEYS,
     get_pipeline_selection,
@@ -107,10 +108,15 @@ class SelectionScreen(Screen):
                     pass
         return out
 
+    def _save_selection(self) -> None:
+        try:
+            save_pipeline_selection(self._selection)
+        except ConfigPersistenceError:
+            self.notify("No s’ha pogut desar la selecció. Es manté per a aquesta execució.", severity="error")
+
     def _persist(self) -> None:
-        sel = self._get_selection_from_dom()
-        self._selection = sel
-        save_pipeline_selection(sel)
+        self._selection = self._get_selection_from_dom()
+        self._save_selection()
 
     def _on_main_checkbox_changed(self, category: str, value: bool) -> None:
         if self._updating_from_phase:
@@ -126,7 +132,7 @@ class SelectionScreen(Screen):
             self._selection[category] = {p: True for p in _PIPELINE_SELECTION_KEYS}
         else:
             self._selection[category] = self._get_selection_from_dom()[category]
-        save_pipeline_selection(self._selection)
+        self._save_selection()
 
     def _on_phase_checkbox_changed(self, category: str) -> None:
         sel = self._get_selection_from_dom()
@@ -140,7 +146,7 @@ class SelectionScreen(Screen):
         finally:
             self._updating_from_phase = False
         self._selection = sel
-        save_pipeline_selection(self._selection)
+        self._save_selection()
 
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
         cb_id = event.checkbox.id or ""

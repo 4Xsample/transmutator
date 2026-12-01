@@ -1,43 +1,33 @@
-#!/bin/bash
-# Setup script for Transmutator V2 virtual environment
+#!/usr/bin/env bash
+set -euo pipefail
 
-set -e
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
-echo "🚀 Setting up Transmutator V2 development environment..."
-echo ""
-
-# Create virtual environment
-if [ ! -d "venv" ]; then
-    echo "📦 Creating virtual environment..."
-    python3 -m venv venv
-else
-    echo "✅ Virtual environment already exists"
+system_python="${PYTHON_BIN:-python3}"
+create_venv=0
+python="venv/bin/python"
+if [[ ! -x "$python" ]]; then
+    python="$system_python"
+    create_venv=1
 fi
 
-# Activate virtual environment
-echo "🔌 Activating virtual environment..."
-source venv/bin/activate
+if [[ $# -gt 1 || ( $# -eq 1 && "${1:-}" != --dev ) ]]; then
+    printf 'Ús: %s [--dev]\n' "$0" >&2
+    exit 2
+fi
 
-# Upgrade pip
-echo "⬆️  Upgrading pip..."
-pip install --upgrade pip
+if ! "$python" -I -c 'import sys; sys.exit(sys.version_info[:2] != (3, 14))'; then
+    printf 'Cal Python 3.14. Per a un entorn nou, indica’l amb PYTHON_BIN=python3.14.\n' >&2
+    exit 1
+fi
 
-# Install dependencies
-echo "📥 Installing dependencies..."
-pip install -r requirements.txt
+if (( create_venv )); then
+    "$python" -I -m venv venv
+fi
 
-echo ""
-echo "✅ Setup complete!"
-echo ""
-echo "To activate the virtual environment, run:"
-echo "  source venv/bin/activate"
-echo ""
-echo "To test the setup, run:"
-echo "  python -m src.main"
-echo ""
-echo "To run environment diagnostics, run:"
-echo "  python -m src.main doctor"
-echo ""
-echo "To launch the Web UI with the project venv, run:"
-echo "  ./run_web.sh"
-echo ""
+locks=(-r requirements.lock.txt)
+if [[ ${1:-} == --dev ]]; then
+    locks+=(-r requirements-dev.lock.txt)
+fi
+venv/bin/python -I -m pip --disable-pip-version-check install --require-hashes "${locks[@]}"
+printf '\nDiagnòstic: ./venv/bin/python -m src.main doctor\n'

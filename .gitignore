@@ -10,8 +10,7 @@ dist/
 downloads/
 eggs/
 .eggs/
-lib/
-!Pipboy-Transfer/client/src/lib/
+/lib/
 lib64/
 parts/
 sdist/
@@ -37,6 +36,8 @@ venv.bak/
 *.log
 report_*.txt
 config.json
-config.yaml  # User config (not committed)
+# Configuració local i informes de l’operador
+/config.yaml
+/reports/
 .vscode/
 .idea/

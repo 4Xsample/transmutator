@@ -17,7 +17,7 @@ if [ ! -f "$FRONTEND_BUILD" ]; then
   echo "Error: el frontend web encara no està buildat."
   echo "Executa:"
   echo "  cd $FRONTEND_DIR"
-  echo "  npm install"
+  echo "  npm ci"
   echo "  npm run build"
   exit 1
 fi

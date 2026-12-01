@@ -1,28 +1,15 @@
-# Pipboy-Transfer — Interfície web per Transmutator
+# Pipboy-Transfer — Client web de Transmutator
 
-Interfície web (React + TypeScript + Vite) amb estètica Pip-Boy per al pipeline Transmutator.
+Interfície React i TypeScript amb estètica Pip-Boy. El client consumeix l’[API local](../docs/reference/api.md) del servidor Python al mateix origen. El servidor Express inclòs en aquest directori no executa el pipeline ni substitueix FastAPI.
 
-## Contingut
-
-- **client/** — Frontend: pàgines Home (selecció Import/Convert/Send per categoria), Settings, ProcessPage, ReportPage.
-- **server/** — Backend Node/Express (actualment sense rutes d’API enllaçades al pipeline Python).
-- **shared/** — Esquema compartit (Drizzle).
-
-## Com executar
+Des d’aquest directori, amb Node.js i npm:
 
 ```bash
-cd Pipboy-Transfer
-npm install
-npm run dev
+npm ci && npm run build
 ```
 
-Obre el navegador a la URL que indiqui Vite (normalment `http://localhost:5000`).
+El client queda a `dist/public/`. L’[arrencada local](../docs/guides/install-and-run.md) es fa des de l’arrel del repositori; Node.js no és necessari per servir el client un cop construït. No exposis el servidor de desenvolupament ni l’API a la xarxa.
 
-## Integració amb Transmutator
-
-El backend Python (TUI) és la font de veritat del pipeline. Per usar aquesta UI com a frontend:
-
-1. Exposar una API REST (o WebSocket) des del projecte Python (`src/`) que exposi escaneig, iniciar/aturar pipeline i estat.
-2. En aquest projecte, canviar `server/routes.ts` (i el que calgui) per cridar eixa API en lloc de lògica local.
-
-Fins llavors, la UI és un prototip visual/UX per al mateix flux (Import → Convert → Send).
+- [`client/src/`](client/src/) — pàgines i components del client.
+- [`client/src/lib/api.ts`](client/src/lib/api.ts) — tipus i peticions de l’API.
+- [`script/build.ts`](script/build.ts) — procés de build del client i del servidor Node auxiliar.

@@ -9,14 +9,28 @@ from typing import Optional, List, Dict, Any
 import logging
 
 try:
-    from qbittorrentapi import Client, LoginFailed
+    from qbittorrentapi import APIConnectionError, Client, Forbidden403Error, LoginFailed
 except ImportError:
     Client = None
-    LoginFailed = Exception
+    _AUTH_ERRORS: tuple[type[Exception], ...] = ()
+    _NETWORK_ERRORS: tuple[type[Exception], ...] = ()
+else:
+    _AUTH_ERRORS = (LoginFailed, Forbidden403Error)
+    _NETWORK_ERRORS = (APIConnectionError,)
 
 from .config import Config
 
 logger = logging.getLogger(__name__)
+_REQUEST_TIMEOUT = (3.0, 10.0)  # Connect and read timeout per HTTP attempt, in seconds.
+
+
+def _connection_error(exc: Exception) -> tuple[str, str]:
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(exc, _AUTH_ERRORS) or status in (401, 403):
+        return "auth", "qBittorrent authentication or access denied"
+    if isinstance(exc, _NETWORK_ERRORS):
+        return "network", "qBittorrent connection failed or timed out"
+    return "api", "qBittorrent API request failed"
 
 
 class QBittorrentClient:
@@ -51,6 +65,13 @@ class QBittorrentClient:
         self.api_key_header = api_key_header or Config.QBITTORRENT_API_KEY_HEADER
         self.client: Optional[Client] = None
         self.connected = False
+        self.last_error = ""
+        self.last_error_kind = ""
+
+    def _record_connection_error(self, exc: Exception) -> None:
+        self.connected = False
+        self.last_error_kind, self.last_error = _connection_error(exc)
+        logger.error("%s", self.last_error)
     
     def connect(self) -> bool:
         """
@@ -68,21 +89,18 @@ class QBittorrentClient:
                 username=self.username if self.username else None,
                 password=self.password if self.password else None,
                 EXTRA_HEADERS=extra_headers,
+                REQUESTS_ARGS={"timeout": _REQUEST_TIMEOUT},
             )
             
             # Test connection
             self.client.app_version()
             self.connected = True
-            logger.info(f"Connected to qBittorrent at {self.url}")
+            self.last_error = self.last_error_kind = ""
+            logger.info("Connected to qBittorrent")
             return True
-        
-        except LoginFailed:
-            logger.error("qBittorrent authentication failed")
-            self.connected = False
-            return False
-        except Exception as e:
-            logger.error(f"Failed to connect to qBittorrent: {str(e)}")
-            self.connected = False
+
+        except Exception as exc:
+            self._record_connection_error(exc)
             return False
     
     def is_connected(self) -> bool:
@@ -93,8 +111,8 @@ class QBittorrentClient:
         try:
             self.client.app_version()
             return True
-        except:
-            self.connected = False
+        except Exception as exc:
+            self._record_connection_error(exc)
             return False
     
     def ensure_connected(self) -> bool:
@@ -109,7 +127,8 @@ class QBittorrentClient:
             return {
                 "success": False,
                 "url": self.url,
-                "error": "Unable to connect to qBittorrent",
+                "error": self.last_error,
+                "error_kind": self.last_error_kind,
             }
         try:
             version = self.client.app_version()
@@ -124,11 +143,13 @@ class QBittorrentClient:
                 "categories": list(categories.keys())[:20],
                 "auth_mode": "api_key" if self.api_key else "username_password_or_bypass",
             }
-        except Exception as e:
+        except Exception as exc:
+            self._record_connection_error(exc)
             return {
                 "success": False,
                 "url": self.url,
-                "error": str(e),
+                "error": self.last_error,
+                "error_kind": self.last_error_kind,
             }
     
     def set_category(

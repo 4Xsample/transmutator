@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Tuple
 
-from .config import Config
+from .config import Config, config_path
 
 
 def _venv_python_path() -> Path:
@@ -66,13 +66,14 @@ def collect_diagnostics() -> Dict[str, object]:
     if tools["ffmpeg"] is None:
         warnings.append("ffmpeg no trobat al PATH.")
 
+    selected_config = config_path()
     return {
         "platform": platform.platform(),
         "python_version": sys.version.split()[0],
         "python_executable": sys.executable,
         "venv_python": str(venv_python),
-        "config_path": str((Path.cwd() / "config.yaml").resolve()),
-        "config_exists": (Path.cwd() / "config.yaml").exists(),
+        "config_path": str(selected_config),
+        "config_exists": selected_config.is_file(),
         "module_results": module_results,
         "tools": tools,
         "frontend_built": frontend_dist.exists(),

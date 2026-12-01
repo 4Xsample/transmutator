@@ -6,11 +6,14 @@ Progress callback signature for transfer phases::
     callback(category: str, filename: str, percent: float)
 """
 
+import errno
+import os
 import re
 import shutil
 import subprocess
 import threading
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Optional, Callable, List, Sequence, Tuple
 import logging
 
@@ -178,6 +181,24 @@ class ExtractPhase:
 
 
 class LoadPhase:
+    @staticmethod
+    def pending_files(category: str) -> List[Path]:
+        """List relative output paths, including leftovers from earlier runs."""
+        root = Config.get_output_path(category)
+        try:
+            root.stat()
+        except FileNotFoundError:
+            return []
+
+        def fail(exc: OSError) -> None:
+            raise exc
+
+        return sorted(
+            (Path(directory) / name).relative_to(root)
+            for directory, _, filenames in os.walk(root, onerror=fail)
+            for name in filenames
+        )
+
 
     @staticmethod
     def _rsync_ok() -> bool:
@@ -192,14 +213,12 @@ class LoadPhase:
     ) -> PipelinePhase:
         src = Config.get_output_path(category)
         dst = Config.get_plex_path(category)
-        if not src.exists():
-            return PipelinePhase(success=True)
         try:
-            if not any(src.iterdir()):
+            if not cls.pending_files(category):
                 return PipelinePhase(success=True)
-        except OSError:
-            return PipelinePhase(success=True)
-        dst.mkdir(parents=True, exist_ok=True)
+            dst.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return PipelinePhase(success=False, error=str(exc))
         if cls._rsync_ok():
             return cls._rsync(src, dst, category, progress_callback, process_handle)
         return cls._shutil(src, dst, category, progress_callback)
@@ -259,7 +278,17 @@ class LoadPhase:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 if cb:
                     cb(category, str(rel), 0.0)
-                shutil.move(str(item), str(dest))
+                try:
+                    item.replace(dest)
+                except OSError as exc:
+                    if exc.errno != errno.EXDEV:
+                        raise
+                    # Publish a complete copy before removing the source, also across mounts.
+                    with TemporaryDirectory(dir=dest.parent) as tmp:
+                        copied = Path(tmp) / "transfer"
+                        shutil.copy2(item, copied, follow_symlinks=False)
+                        copied.replace(dest)
+                    item.unlink()
                 count += 1
                 if cb:
                     cb(category, str(rel), 100.0)
@@ -279,8 +308,8 @@ class LoadPhase:
         for cat in cats:
             r = cls.load_category(cat, progress_callback, process_handle)
             total += r.files_transferred
-            if not r.success and r.error:
-                errors.append(r.error)
+            if not r.success:
+                errors.append(f"{cat}: {r.error or 'transfer failed'}")
         if errors:
             return PipelinePhase(success=False, files_transferred=total, error="; ".join(errors))
         return PipelinePhase(success=True, files_transferred=total)

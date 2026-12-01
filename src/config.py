@@ -6,6 +6,7 @@ Supports reading and writing pipeline_selection and qbittorrent settings.
 """
 
 import os
+from tempfile import NamedTemporaryFile
 from pathlib import Path
 from typing import Dict, Any, Optional
 from urllib.parse import urlparse
@@ -26,6 +27,8 @@ _DEFAULT_QBT_API_KEY_HEADER = "X-API-Key"
 _DEFAULT_RADARR_URL = "http://localhost:7878"
 _DEFAULT_SONARR_URL = "http://localhost:8989"
 DEFAULT_AUDIO_PRIORITY = ["cat", "spa", "vo"]
+_DEFAULT_TORRENT_BASE = "~/Videos/Torrent"
+_DEFAULT_PLEX_DESTINATION = "~/Videos/Plex/Downloads"
 
 
 def _parse_arr_connection(raw: Dict[str, Any], default_url: str, env_prefix: str) -> Dict[str, Any]:
@@ -75,8 +78,18 @@ def _expand_path(path_str: str) -> Path:
     return Path(os.path.expanduser(path_str))
 
 
-def _config_path() -> Path:
-    return Path(CONFIG_FILENAME)
+def config_path() -> Path:
+    """Resolve the installation config without depending on the working directory."""
+    override = os.environ.get("TRANSMUTATOR_CONFIG")
+    if override:
+        path = Path(override).expanduser()
+        if not path.is_absolute():
+            raise ValueError("TRANSMUTATOR_CONFIG must be an absolute path")
+        return path
+    xdg_root = Path(os.environ.get("XDG_CONFIG_HOME", ""))
+    if not xdg_root.is_absolute():
+        xdg_root = Path.home() / ".config"
+    return xdg_root / "transmutator" / CONFIG_FILENAME
 
 
 def _parse_qbt_connection(raw: Dict[str, Any]) -> Dict[str, Any]:
@@ -117,7 +130,7 @@ def _load_config() -> Dict[str, Any]:
     """Load configuration from YAML file or return empty dict."""
     if not YAML_AVAILABLE or yaml is None:
         return {}
-    p = _config_path()
+    p = config_path()
     if not p.exists():
         return {}
     try:
@@ -125,6 +138,51 @@ def _load_config() -> Dict[str, Any]:
             return yaml.safe_load(f) or {}
     except Exception:
         return {}
+
+
+class ConfigPersistenceError(RuntimeError):
+    """The existing configuration could not be read or safely updated."""
+
+
+def _read_config_for_update(path: Path) -> Dict[str, Any]:
+    if not YAML_AVAILABLE or yaml is None:
+        raise ConfigPersistenceError("YAML support is unavailable")
+    try:
+        with path.open(encoding="utf-8") as f:
+            config = yaml.safe_load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+        raise ConfigPersistenceError("Could not read the existing configuration") from exc
+    if config is None:
+        return {}
+    if not isinstance(config, dict):
+        raise ConfigPersistenceError("Existing configuration is not a mapping")
+    return config
+
+
+def _write_config(path: Path, config: Dict[str, Any]) -> None:
+    if yaml is None:
+        raise ConfigPersistenceError("YAML support is unavailable")
+    # Replace only after the new YAML is complete; never truncate existing settings.
+    tmp = None
+    try:
+        path = path.resolve()  # Preserve an existing symlink to the configuration.
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as f:
+            tmp = Path(f.name)
+            yaml.safe_dump(config, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
+            f.flush()
+            os.fsync(f.fileno())
+        tmp.replace(path)
+    except (OSError, RuntimeError, UnicodeError, yaml.YAMLError) as exc:
+        raise ConfigPersistenceError("Could not write the configuration") from exc
+    finally:
+        if tmp is not None:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass  # Do not mask the persistence error; the file is private.
 
 
 _CONFIG = _load_config()
@@ -143,10 +201,10 @@ class Config:
     
     # Paths - Load from YAML or use defaults
     _paths = _CONFIG.get("paths", {})
-    TORRENT_BASE = _expand_path(_paths.get("torrent_base", "/mnt/Torrent"))
+    TORRENT_BASE = _expand_path(_paths.get("torrent_base", _DEFAULT_TORRENT_BASE))
     TMP_STAGING = _expand_path(_paths.get("tmp_staging", "~/Videos/TMP"))
     OUTPUT_BASE = _expand_path(_paths.get("output_base", "~/Videos"))
-    PLEX_DESTINATION = _expand_path(_paths.get("plex_destination", "/mnt/PlexMedia/Downloads"))
+    PLEX_DESTINATION = _expand_path(_paths.get("plex_destination", _DEFAULT_PLEX_DESTINATION))
     
     # Category mappings
     _categories = _CONFIG.get("categories", {})
@@ -271,26 +329,19 @@ def get_paths_config() -> Dict[str, str]:
 def save_paths_config(values: Dict[str, Any]) -> None:
     """Write paths to config.yaml (merge). Update Config in memory."""
     global _CONFIG
-    if not YAML_AVAILABLE or yaml is None:
-        return
-    path = _config_path()
-    config = _load_config() if path.exists() else {}
+    path = config_path()
+    config = _read_config_for_update(path)
     config.setdefault("paths", {})
     for key in ("torrent_base", "tmp_staging", "output_base", "plex_destination"):
         if key in values and values[key] is not None:
             config["paths"][key] = str(values[key]).strip()
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            yaml.safe_dump(config, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
-    except Exception:
-        return
+    _write_config(path, config)
     _CONFIG = config
     _paths = config.get("paths", {})
-    Config.TORRENT_BASE = _expand_path(_paths.get("torrent_base", "/mnt/Torrent"))
+    Config.TORRENT_BASE = _expand_path(_paths.get("torrent_base", _DEFAULT_TORRENT_BASE))
     Config.TMP_STAGING = _expand_path(_paths.get("tmp_staging", "~/Videos/TMP"))
     Config.OUTPUT_BASE = _expand_path(_paths.get("output_base", "~/Videos"))
-    Config.PLEX_DESTINATION = _expand_path(_paths.get("plex_destination", "/mnt/PlexMedia/Downloads"))
+    Config.PLEX_DESTINATION = _expand_path(_paths.get("plex_destination", _DEFAULT_PLEX_DESTINATION))
 
 
 # ── Pipeline selection (pantalla inicial) ──────────────────────────────
@@ -311,23 +362,15 @@ def get_pipeline_selection() -> Dict[str, Dict[str, bool]]:
 def save_pipeline_selection(selection: Dict[str, Dict[str, bool]]) -> None:
     """Write pipeline_selection to config.yaml (merge with existing). Persist on every change."""
     global _CONFIG
-    if not YAML_AVAILABLE or yaml is None:
-        return
-    path = _config_path()
-    config = _load_config() if path.exists() else {}
+    path = config_path()
+    config = _read_config_for_update(path)
     config["pipeline_selection"] = {
         cat: {k: selection[cat][k] for k in _PIPELINE_SELECTION_KEYS}
         for cat in _CATEGORIES_ORDER
         if cat in selection
     }
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            yaml.safe_dump(config, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
-    except Exception:
-        pass
-    else:
-        _CONFIG = config
+    _write_config(path, config)
+    _CONFIG = config
 
 
 # ── qBittorrent i categories (popup configuració) ────────────────────────
@@ -359,10 +402,8 @@ def get_qbittorrent_config() -> Dict[str, Any]:
 def save_qbittorrent_config(values: Dict[str, Any]) -> None:
     """Write qbittorrent and categories to config.yaml (merge). Update Config in memory."""
     global _CONFIG
-    if not YAML_AVAILABLE or yaml is None:
-        return
-    path = _config_path()
-    config = _load_config() if path.exists() else {}
+    path = config_path()
+    config = _read_config_for_update(path)
     config.setdefault("qbittorrent", {})
     host = str(values.get("host", "") or _DEFAULT_QBT_HOST).strip() or _DEFAULT_QBT_HOST
     try:
@@ -387,12 +428,7 @@ def save_qbittorrent_config(values: Dict[str, Any]) -> None:
     for key in _CATEGORIES_ORDER:
         if key in values.get("categories", {}):
             config["categories"][key] = str(values["categories"][key] or key).strip() or key
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            yaml.safe_dump(config, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
-    except Exception:
-        return
+    _write_config(path, config)
     _CONFIG = config
     # Update Config class so running app sees new values
     qbt = _parse_qbt_connection(config.get("qbittorrent", {}))
@@ -429,10 +465,8 @@ def get_arr_config() -> Dict[str, Any]:
 def save_arr_config(values: Dict[str, Any]) -> None:
     """Write radarr, sonarr, and audio.priority to config.yaml (merge) and update Config."""
     global _CONFIG
-    if not YAML_AVAILABLE or yaml is None:
-        return
-    path = _config_path()
-    config = _load_config() if path.exists() else {}
+    path = config_path()
+    config = _read_config_for_update(path)
 
     if "radarr" in values and isinstance(values["radarr"], dict):
         parsed_r = _parse_arr_connection(values["radarr"], _DEFAULT_RADARR_URL, "RADARR")
@@ -454,12 +488,7 @@ def save_arr_config(values: Dict[str, Any]) -> None:
         config.setdefault("audio", {})
         config["audio"]["priority"] = _parse_audio_priority(values["audio_priority"])
 
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            yaml.safe_dump(config, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
-    except Exception:
-        return
+    _write_config(path, config)
 
     _CONFIG = config
     radarr_rt = _parse_arr_connection(config.get("radarr", {}), _DEFAULT_RADARR_URL, "RADARR")
@@ -475,4 +504,3 @@ def save_arr_config(values: Dict[str, Any]) -> None:
     Config.AUDIO_PRIORITY = _parse_audio_priority(
         (config.get("audio") or {}).get("priority", DEFAULT_AUDIO_PRIORITY)
     )
-

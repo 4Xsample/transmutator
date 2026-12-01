@@ -1,207 +1,61 @@
-| | | | | |
-|:-------------:|:-------------:|:-------------:|:-------------:|:-------------:|
-| ![Hack the planet](https://img.shields.io/badge/Hack-The%20Planet-orange) | [![Discord](https://img.shields.io/discord/667340023829626920?logo=discord)](https://discord.gg/ahVq54p) | [![@4Xsample@mastodon.social](https://img.shields.io/badge/Mastodon-@4Xsample-blueviolet?style=for-the-badge&logo=mastodon)](https://mastodon.social/@4Xsample) | [![4Xsample](https://img.shields.io/badge/Twitch-4Xsample-6441A4?style=for-the-badge&logo=twitch)](https://twitch.tv/4Xsample) | [![PayPal](https://img.shields.io/badge/PayPal-00457C?style=for-the-badge&logo=paypal&logoColor=white)](https://www.paypal.com/donate/?hosted_button_id=EFVMSRHVBNJP4) |
+# Transmutator — Processament local de biblioteques multimèdia
 
-# Transmutator V2 ☢️
+Si vols normalitzar pel·lícules, sèries i música per a la biblioteca sense modificar els fitxers que encara comparteixes, Transmutator separa la còpia original dels fitxers de treball. Pots triar quines categories importes, converteixes o envies i revisar el resultat de cada lot.
 
-Transmutator és un pipeline ETL (Extract, Transform, Load) dissenyat per a la gestió automatitzada de llibreries de mèdia en entorns Arch Linux amb Plex. 
+![Pantalla inicial de la interfície web Pip-Boy en repòs, amb els controls d’importació, conversió i enviament per categoria](docs/screenshots/01-web-home.png)
 
-Inspirat en l'estètica **Pip-Boy de Fallout 4**, aquesta eina normalitza contingut de vídeo i àudio provinent de la suite ARR (Sonarr, Radarr, Lidarr) garantint la màxima compatibilitat amb clients lleugers (Apple TV HD) i protegint el seeding de torrents.
+La interfície web Pip-Boy és el punt d’entrada principal; la TUI en terminal continua disponible. El projecte està orientat a Linux: el client s’ha construït i la pantalla inicial s’ha comprovat en una instància aïllada amb dades sintètiques. Aquestes comprovacions no certifiquen la integració amb serveis de viu.
 
-## 🚀 Característiques
-- **Web UI (prioritària):** Interfície web Pip-Boy (React) servida des de Python; accés local i des de la xarxa; opcional launcher en finestra (WebView). Veure [docs/web_ui_architecture.md](docs/web_ui_architecture.md) i [docs/roadmap.md](docs/roadmap.md).
-- **TUI Pip-Boy Style (secundària):** Interfície de terminal retro-futurista amb gradient per-lletra, animacions hacker i barra de progrés segmentada; mantinguda, no deprecada.
-- **Pipeline complet ETL:** Extract (rsync des de torrents), Transform (HandBrake/FFmpeg), Load (rsync a Plex).
-- **Normalització Intel·ligent:**
-  - Vídeo: Downscale a 1080p i prioritat a *Fast Decoding*.
-  - Àudio: Conversió de Lossless a MP3 320kbps i còpia directa de Lossy.
-- **Control en temps real:** Pausa (SIGSTOP), reprèn (SIGCONT), stop immediat (SIGKILL).
-- **Integració qBittorrent:** Auto-tagging a categoria "processat" post-processament.
-- **Arquitectura Segura:** Processament en directori local (Staging) per protegir unitats de xarxa.
+## Estat del projecte
 
-## 🛠️ Stack Tècnic
-- Python 3
-- [Textual](https://textual.textualize.io/) (TUI Framework)
-- HandBrakeCLI & FFmpeg
-- qbittorrent-api
+- **Maduresa:** projecte mantingut.
+- **Versió interna:** `0.9.2`.
+- **Funciona:** flux d’importació, conversió i enviament; previsualització web amb selecció de pistes, controls d’execució i informes. Radarr i Sonarr es poden usar per consultar l’idioma original; el canvi de categoria a qBittorrent és opcional.
+- **Pendent:** redisseny de credencials i migració dels informes a XDG. L’API és per a ús local de confiança; no l’exposis a la LAN ni a Internet.
 
-## 📂 Estructura del Projecte
-- `docs/`: Documentació d'arquitectura i visió.
-- `src/`: Codi font de l'aplicació.
-  - `app.py`: TUI principal (Textual).
-  - `widgets.py`: Widgets customs (DualColumnList, SegmentedBar, CountdownScreen, ReportScreen).
-  - `hacker.py`: Animació terminal entre fases.
-  - `pipeline.py`: Fases Extract i Load (rsync/shutil).
-  - `converter.py`: Conversió de mèdia (HandBrake/FFmpeg) + ProcessHandle.
-  - `file_detector.py`: Detecció i classificació de fitxers.
-  - `report.py`: Generació de reports (TUI + Markdown).
-  - `config.py`: Configuració YAML.
-- `tests/`: Proves unitàries (111 tests).
-- `Pipboy-Transfer/`: Interfície web (React/TypeScript) amb estètica Pip-Boy: selecció de categories (Import/Convert/Send), pàgina de procés i report. Veure `Pipboy-Transfer/README.md` per executar-la.
+## Instal·lació i execució ràpida
 
-## 🏃 Instal·lació i Ús
+Cal Linux, Python 3.14 amb `venv`, Node.js (20.19 o 22.12 com a mínim en les seves branques, o una branca posterior compatible amb Vite) i npm. Per al pipeline calen `HandBrakeCLI`, `ffmpeg` i `ffprobe`; es recomana `rsync` per a les transferències.
 
-### Requisits Previs
-- Python 3.8+
-- HandBrakeCLI instal·lat i accessible al PATH
-- FFmpeg instal·lat i accessible al PATH
-- qBittorrent amb WebUI activat (opcional, per auto-tagging)
-
-### Nota per Arch Linux
-
-En Arch, `python` i moltes llibreries canvien ràpid. Per evitar errors estranys:
-
-- usa sempre el `venv` del projecte
-- no confiïs en el Python global del sistema per arrencar Transmutator
-- si alguna cosa “abans funcionava” i ara no, prova primer:
+Des de l’arrel del repositori:
 
 ```bash
+./setup_venv.sh
+(cd Pipboy-Transfer && npm ci && npm run build)
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/transmutator"
+install -d -m 700 "$config_dir"
+test -e "$config_dir/config.yaml" || install -m 600 config.example.yaml "$config_dir/config.yaml"
 ./venv/bin/python -m src.main doctor
 ```
 
-Aquest comandament comprova l'executable Python real, mòduls clau, eines externes i si el frontend web està buildat.
+Ajusta les rutes i els presets del `config.yaml` local abans de processar fitxers. Arrenca el servidor només en loopback amb `./venv/bin/python -m uvicorn src.web_server:app --host 127.0.0.1 --port 1312` i obre `http://127.0.0.1:1312/`. Consulta la [guia d’instal·lació](docs/guides/install-and-run.md) per al diagnòstic i la TUI.
 
-### Instal·lació
+## Documentació
 
-1. **Clonar el repositori:**
-   ```bash
-   git clone https://github.com/4Xsample/transmutator.git
-   cd transmutator
-   ```
+1. [Context del projecte](docs/PROJECT_CONTEXT.md) — estat, pendents i proper increment.
+2. [Arquitectura](docs/architecture.md) — components, flux de dades i límits de confiança.
+3. [Registre de decisions](docs/decision-log.md) — les decisions que expliquen el disseny actual.
+4. [Fonts](docs/SOURCES.md) — especificacions i eines externes amb traçabilitat.
+5. [Instal·lació i arrencada local](docs/guides/install-and-run.md) — preparació, diagnòstic i arrencada web o TUI.
+6. [Processament d’un lot](docs/guides/process-media.md) — preparació, revisió del pla i comprovació del resultat.
+7. [API local](docs/reference/api.md) — rutes, entrades, respostes i límits d’ús.
+8. [Configuració](docs/reference/configuration.md) — paràmetres, ubicació i integracions opcionals.
+9. [Orígens](docs/history/origins.md) — disseny i flux operatiu del pipeline de scripts v1.
+10. [Visió inicial](docs/history/v2-vision.md) — requisits originals de la reescriptura en Python.
+11. [Notes del tema Pip-Boy](docs/history/pipboy-theme-notes.md) — paleta i referències de la TUI.
+12. [Fites](docs/history/milestones.md) — evolució de la TUI a la web.
+13. [Notes de la versió 0.8.0](docs/history/release-notes-v0.8.0.md) — informe final, efectes CRT i progrés de conversió.
 
-2. **Crear i activar l'entorn virtual:**
-   ```bash
-   ./setup_venv.sh
-   source venv/bin/activate
-   ```
+## Estructura del repositori
 
-   O manualment:
-   ```bash
-   python3 -m venv venv
-   source venv/bin/activate
-   pip install -r requirements.txt
-   ```
-
-3. **Configurar les rutes:**
-   Copia `config.example.yaml` a `config.yaml` i ajusta les rutes segons el teu sistema:
-   ```bash
-   cp config.example.yaml config.yaml
-   # Edita config.yaml amb el teu editor preferit
-   ```
-   
-   Principals configuracions:
-   - `paths.torrent_base`: Directori base dels torrents
-   - `paths.tmp_staging`: Directori temporal per staging (pots usar `~` per home)
-   - `paths.plex_destination`: Destí final per Plex
-   - `qbittorrent.url`: URL del WebUI de qBittorrent
-   
-   Si no crees `config.yaml`, s'usaran els valors per defecte (compatibles amb l'arquitectura original).
-
-### Validació de la Configuració
-
-Executa el script de validació per verificar que tot està configurat correctament:
-
-```bash
-python -m src.main
+```text
+.
+├── docs/                 # Context, arquitectura, guies, referència i historial
+├── Pipboy-Transfer/       # Client web i eines de build
+├── src/                  # Pipeline, API i TUI en Python
+└── tests/                # Proves automatitzades
 ```
 
-Per executar un diagnòstic més complet de l'entorn:
+## Llicència
 
-```bash
-python -m src.main doctor
-```
-
-Per provar la detecció de fitxers:
-
-```bash
-python -m src.main test
-```
-
-Per obrir la **TUI** (interfície Pip-Boy / 4Xsample Industries):
-
-```bash
-python -m src.main --tui
-```
-
-O directament: `python -m src.app`. Tancar amb **q**.
-
-### Web UI (Fase 5)
-
-1. **Construir el frontend** (una vegada):
-   ```bash
-   cd Pipboy-Transfer && npm install && npm run build && cd ..
-   ```
-
-2. **Arrencar el servidor** (API + estàtics). Cal fer servir el **venv** (sense activar-lo no trobarà FastAPI):
-   ```bash
-   source venv/bin/activate
-   python -m src.web_server
-   ```
-   O sense activar el venv (Python del venv directament):
-   ```bash
-   ./venv/bin/python -m src.web_server
-   ```
-   O amb l'entrada segura del projecte:
-   ```bash
-   ./run_web.sh
-   ```
-   Obre el navegador a `http://localhost:1312`. Des d’un altre dispositiu a la xarxa: `http://<IP-del-PC>:1312`.
-
-   Port configurable: `TRANSMUTATOR_PORT=9000 ./venv/bin/python -m src.web_server`
-
-3. **API:** Veure [docs/api.md](docs/api.md) per als endpoints i el contracte.
-
-## 📋 Estat del Projecte
-
-### ✅ Fase 0 (v0.1) - Completada
-- [x] Estructura del projecte i dependències
-- [x] Mòdul de configuració (hardcoded)
-- [x] Detecció i classificació de fitxers
-- [x] Lògica de conversió (HandBrake/FFmpeg)
-- [x] Integració qBittorrent API
-
-### ✅ Fase 1 (v0.2-0.4) - Completada
-- [x] TUI bàsica amb Textual (estil Pip-Boy / 4Xsample Industries)
-- [x] Visualització de progrés en temps real (barra + arxiu actual + ETA)
-- [x] Llista de fitxers enllaçada a detecció i pipeline (Iniciar / Stop)
-- [x] Configuració YAML (`config.yaml`) amb valors per defecte
-- [x] Parser de progrés HandBrake robust (JSON `--json` + fallback text, threading)
-- [x] Parser de progrés FFmpeg real (duració via `ffprobe` + `time=` de stderr)
-
-### ✅ Fase 2 (v0.5-0.7) - Completada
-- [x] Pipeline complet: Extract (rsync Torrent → TMP), Transform (conversió), Load (rsync → Plex)
-- [x] Pausa real: SIGSTOP/SIGCONT del subprocés (HandBrake/FFmpeg/rsync)
-- [x] Stop immediat: SIGKILL al grup de processos
-- [x] Gestió de cues: moure arxius amunt/avall amb tecles `u`/`d`
-- [x] Verificació d'espai en disc abans d'Extract i Transform
-- [x] Llista dual amb gradient per-lletra per visualitzar transferències
-- [x] Barra segmentada 3 fases (IMPORTAR / CONVERTIR / ENVIAR)
-- [x] Barres de progrés per-arxiu durant Transform
-- [x] Animació hacker entre fases amb dades reals + cites de cinema
-- [x] Popup countdown modal amb resum i compte enrere
-- [x] Amplada dinàmica de columnes (s'adapta al terminal)
-
-### ✅ Fase 3 (v0.8) - Completada
-- [x] Pantalla final de Report: quadre d'èxits amb estadístiques vs quadre d'errors
-- [x] Exportació del report a fitxer `.md` (Guardar Report)
-- [x] Efectes CRT: phosphor glow (tint), marc de monitor CRT (heavy border)
-- [x] Animació hacker de transició al report amb dades reals del pipeline
-- [x] Progrés HandBrake en temps real (JSON multilínia 1.10+, pty, throttle 1s/1%)
-- [x] Countdown amb categories alineades (Pel·lícules / Episodis / Cançons)
-- [x] Report i label de progrés amb amplada dinàmica segons terminal
-- [x] 111 tests (pytest)
-
-### 📅 En curs — Web UI (Fase 5)
-- **API Python** + frontend Pipboy-Transfer; accés local i remot; launcher WebView opcional.
-- Detalls i properes passes: `docs/roadmap.md` i `docs/web_ui_architecture.md`.
-
-### ⚠️ En pausa (Fase 4 — TUI)
-- Refactorització, menú de configuració interactiu i documentació final (prioritat inferior).
-
-## 📝 Llicència
-
-Aquest projecte es distribueix sota una llicència MIT modificada. Consulta el fitxer `LICENSE` per a més detalls.
-
-## Disclaimer
-
-Aquest codi s'ofereix tal com és i no es garanteix que funcioni correctament en totes les condicions. No em faig responsable dels danys que puguin resultar de l'ús d'aquesta informació. Utilitzeu-lo sota la vostra pròpia responsabilitat. Si teniu dubtes, pregunteu.
+Consulta la [llicència](LICENSE) i el [registre de canvis](CHANGELOG.md).

@@ -489,14 +489,13 @@ class PipelineRunner:
                 "timestamp": data.timestamp.isoformat(),
             }
 
-    def _apply_qbittorrent_updates(self) -> None:
-        """Move successfully processed torrents to the configured processed category."""
+    def _apply_qbittorrent_updates(self, delivered_media: Sequence[MediaFile]) -> None:
+        """Move only torrents whose known batch was converted and delivered this run."""
         if not (Config.QBITTORRENT_ENABLED and Config.MODIFY_TORRENT_CATEGORY):
             self._qbittorrent_actions = []
             return
 
-        successful_media = [media for media, result in self._results if result.success]
-        if not successful_media:
+        if not delivered_media:
             self._qbittorrent_actions = []
             return
 
@@ -508,15 +507,16 @@ class PipelineRunner:
                     "media_name": media.path.name,
                     "source_category": Config.TORRENT_CATEGORIES.get(media.category, media.category),
                     "target_category": Config.PROCESSED_CATEGORY,
-                    "error": "Failed to connect to qBittorrent",
+                    "error": client.last_error,
+                    "error_kind": client.last_error_kind,
                 }
-                for media in successful_media
+                for media in delivered_media
             ]
             return
 
         actions: List[Dict[str, Any]] = []
         seen_batches: set[tuple[str, str]] = set()
-        for media in successful_media:
+        for media in delivered_media:
             batch_key = self._qbittorrent_batch_key(media)
             if batch_key in seen_batches:
                 continue
@@ -715,26 +715,47 @@ class PipelineRunner:
                 self._persist_report("stopped")
                 return
 
-            load_rows = [
-                {"name": media.path.name, "category": media.category, "status": "pending", "progress": 0.0}
-                for media, result in self._results
-                if result.success and media.category in cats_send
-            ]
+            load_rows = {
+                (cat, rel): {"name": rel.name, "category": cat, "status": "pending", "progress": 0.0}
+                for cat in cats_send
+                for rel in LoadPhase.pending_files(cat)
+            }
             self._set_phase("load")
-            self._set_files(load_rows)
+            with self._lock:
+                self._files = list(load_rows.values())
 
-            if load_rows and Config.PLEX_DESTINATION.exists():
+            delivered_outputs: set[tuple[str, Path]] = set()
+            if load_rows:
+                if not Config.PLEX_DESTINATION.is_dir():
+                    self._set_error("Plex destination is not accessible")
+                    self._complete("error")
+                    self._persist_report("error")
+                    return
+
                 def load_cb(category: str, filename: str, pct: float) -> None:
-                    status = "done" if pct >= 100.0 else "active"
-                    self._update_row(category, filename, pct, status=status)
+                    with self._lock:
+                        self._current_file = Path(filename).name
+                        self._current_progress = pct
+                        row = load_rows.get((category, Path(filename)))
+                        if row is not None:
+                            row.update(status="active", progress=pct)
 
                 result = LoadPhase.load_all(
                     progress_callback=load_cb,
                     process_handle=self._process_handle,
                     categories=cats_send,
                 )
-                if not result.success and result.error:
-                    self._set_error(result.error)
+                for (cat, rel), row in load_rows.items():
+                    # Transfer progress alone does not confirm delivery to the receiver.
+                    source = Config.get_output_path(cat) / rel
+                    dest = Config.get_plex_path(cat) / rel
+                    moved = not source.exists() and not source.is_symlink() and (dest.is_file() or dest.is_symlink())
+                    if moved:
+                        delivered_outputs.add((cat, source))
+                    with self._lock:
+                        row.update(status="done" if moved else "pending", progress=100.0 if moved else 0.0)
+                if not self._should_stop() and (not result.success or len(delivered_outputs) != len(load_rows)):
+                    self._set_error(result.error or "Some output files were not delivered to Plex")
                     self._complete("error")
                     self._persist_report("error")
                     return
@@ -744,7 +765,18 @@ class PipelineRunner:
                 self._persist_report("stopped")
                 return
 
-            self._apply_qbittorrent_updates()
+            delivered_media = [
+                media for media, result in self._results
+                if result.success and (media.category, result.output_path) in delivered_outputs
+            ]
+            delivered_sources = {(media.category, media.path) for media in delivered_media}
+            blocked_batches = {
+                self._qbittorrent_batch_key(media) for media in media_files
+                if (media.category, media.path) not in delivered_sources
+            }
+            self._apply_qbittorrent_updates([
+                media for media in delivered_media if self._qbittorrent_batch_key(media) not in blocked_batches
+            ])
             self._complete("completed")
             self._persist_report("completed")
         except Exception as exc:

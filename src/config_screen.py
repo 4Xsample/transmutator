@@ -13,6 +13,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Input, Static
 
 from .config import (
+    ConfigPersistenceError,
     _CATEGORIES_ORDER,
     get_qbittorrent_config,
     save_qbittorrent_config,
@@ -123,6 +124,10 @@ class ConfigScreen(ModalScreen[None]):
             self.dismiss()
         elif event.button.id == "btn-config-save":
             values = self._get_values_from_dom()
-            save_qbittorrent_config(values)
+            try:
+                save_qbittorrent_config(values)
+            except ConfigPersistenceError:
+                self.notify("No s’ha pogut desar la configuració.", severity="error")
+                return
             self.notify("Configuració guardada.", severity="information")
             self.dismiss()

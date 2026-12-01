@@ -1,12 +1,12 @@
 # Transmutator V2 - Configuració
-# Copia aquest fitxer a config.yaml i ajusta les rutes segons el teu sistema
+# Copia’l a ${XDG_CONFIG_HOME:-$HOME/.config}/transmutator/config.yaml i ajusta les rutes.
 
 # Rutes base
 paths:
-  torrent_base: "/mnt/Torrent"
+  torrent_base: "~/Videos/Torrent"
   tmp_staging: "~/Videos/TMP"  # ~ s'expandeix a home
   output_base: "~/Videos"
-  plex_destination: "/mnt/PlexMedia/Downloads"
+  plex_destination: "~/Videos/Plex/Downloads"
 
 # Categories de torrents
 categories:

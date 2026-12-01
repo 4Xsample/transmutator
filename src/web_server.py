@@ -17,7 +17,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from . import __version__
 from .config import (
+    ConfigPersistenceError,
     get_arr_config,
     get_paths_config,
     get_pipeline_selection,
@@ -102,7 +104,7 @@ class PipelineReorderRequest(BaseModel):
 app = FastAPI(
     title="Transmutator V2 API",
     description="API per al pipeline ETL i la Web UI Pip-Boy.",
-    version="0.9.0",
+    version=__version__,
 )
 
 app.add_middleware(
@@ -151,21 +153,24 @@ def api_get_config() -> Dict[str, Any]:
 @app.put("/api/config")
 def api_put_config(body: ConfigUpdate) -> Dict[str, str]:
     """Update config (paths, qbittorrent, radarr/sonarr/audio_priority, pipeline_selection). Partial updates supported."""
-    if body.paths is not None:
-        save_paths_config(body.paths.model_dump(exclude_none=True))
-    if body.qbittorrent is not None:
-        save_qbittorrent_config(body.qbittorrent)
-    arr_updates: Dict[str, Any] = {}
-    if body.radarr is not None:
-        arr_updates["radarr"] = body.radarr
-    if body.sonarr is not None:
-        arr_updates["sonarr"] = body.sonarr
-    if body.audio_priority is not None:
-        arr_updates["audio_priority"] = body.audio_priority
-    if arr_updates:
-        save_arr_config(arr_updates)
-    if body.pipeline_selection is not None:
-        save_pipeline_selection(body.pipeline_selection)
+    try:
+        if body.paths is not None:
+            save_paths_config(body.paths.model_dump(exclude_none=True))
+        if body.qbittorrent is not None:
+            save_qbittorrent_config(body.qbittorrent)
+        arr_updates: Dict[str, Any] = {}
+        if body.radarr is not None:
+            arr_updates["radarr"] = body.radarr
+        if body.sonarr is not None:
+            arr_updates["sonarr"] = body.sonarr
+        if body.audio_priority is not None:
+            arr_updates["audio_priority"] = body.audio_priority
+        if arr_updates:
+            save_arr_config(arr_updates)
+        if body.pipeline_selection is not None:
+            save_pipeline_selection(body.pipeline_selection)
+    except ConfigPersistenceError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     return {"status": "ok"}
 
 

@@ -162,8 +162,19 @@ class TestWebServerPlanEndpoints:
     shutil.which("HandBrakeCLI") is None or shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
     reason="Requires HandBrakeCLI, ffmpeg, and ffprobe",
 )
-def test_end_to_end_handbrake_audio_track_order_and_filtering(tmp_path):
+def test_end_to_end_handbrake_audio_track_order_and_filtering(tmp_path, monkeypatch):
     """Verify VideoConverter.convert reorders and filters container audio streams in real MP4 output."""
+    # Generate a fixture in the installed HandBrake's schema, without GUI presets.
+    preset_name = "transmutator-test"
+    preset_file = tmp_path / "presets.json"
+    subprocess.run(
+        ["HandBrakeCLI", "-Z", "Fast 1080p30", "--preset-export", preset_name,
+         "--preset-export-file", str(preset_file)],
+        check=True,
+        capture_output=True,
+    )
+    monkeypatch.setattr(Config, "HANDBRAKE_PRESETS_PATH", preset_file)
+    monkeypatch.setattr(Config, "VIDEO_PRESET_MOVIES", preset_name)
     src_mkv = tmp_path / "sample.mkv"
     out_mp4 = tmp_path / "sample.mp4"
     subprocess.run(
